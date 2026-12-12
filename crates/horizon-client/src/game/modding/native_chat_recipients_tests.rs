@@ -109,6 +109,28 @@ fn lines(rx: &mpsc::Receiver<Out>) -> usize {
         .count()
 }
 
+/// The system lines sent to a guest (a command's output among them), as plain text.
+fn system_texts(rx: &mpsc::Receiver<Out>) -> Vec<String> {
+    rx.try_iter()
+        .flat_map(|out| match out {
+            Out::Packet(body) => vec![body],
+            Out::Packets(bodies) => bodies,
+            Out::Disconnect(_) => Vec::new(),
+        })
+        .filter_map(|body| {
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().ok()?;
+            match play::Clientbound::decode(id, reader.rest()) {
+                Ok(play::Clientbound::SystemChat(chat)) => {
+                    let json = horizon_client::scoreboard::tag_to_json(&chat.content);
+                    Some(horizon_client::component::to_text(&json, &mut |s| Text::literal(s)).plain())
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 fn signed(content: &str) -> ChatMessage {
     ChatMessage {
         sender: 12,
@@ -199,13 +221,14 @@ fn say_and_me_are_asked_per_receiver_and_a_whisper_is_not() {
     });
 }
 
-/// `execute ... run say` and `execute ... run msg` are the dispatcher's, with the source and the
-/// condition `execute` set up: a failing condition says nothing, a holding one reaches the other
-/// players, a `say` is still the player's public line that mods may keep from a receiver, and a
-/// `msg` gives the sender the outgoing line and its target the incoming one.
+/// `execute ... run say`, `me` and `msg` are the dispatcher's, with the source and the condition
+/// `execute` set up: a failing condition says nothing, a holding one reaches the other players, a
+/// `say` is still the player's public line that mods may keep from a receiver (the one who typed it
+/// included, whoever `execute as` names), a `me` reaches every player as `say` does, and a `msg`
+/// gives the sender the outgoing line and its target the incoming one.
 #[test]
 #[ignore = "daily"]
-fn execute_runs_say_and_msg_only_when_their_condition_holds() {
+fn execute_runs_say_me_and_msg_only_when_their_condition_holds() {
     let asked = Asked::default();
     let mods = vec![mod_api::ModEntry::new(
         "ignorer",
@@ -262,6 +285,22 @@ fn execute_runs_say_and_msg_only_when_their_condition_holds() {
                 run(game, "execute if dimension minecraft:the_end run msg guest13 hidden"),
                 (0, 0)
             );
+            assert_eq!(
+                run(game, "execute if dimension minecraft:overworld run me waves").1,
+                1,
+                "the emote reaches guest 13"
+            );
+            assert_eq!(run(game, "execute if dimension minecraft:the_end run me waves").1, 0);
+            // Run as guest 13, the line is kept from guest 13 only: guest 12, who typed it, still
+            // gets its copy with the command's output.
+            game.guest_command(12, "execute as guest13 run say a secret", None);
+            game.run_guest_commands();
+            let output = system_texts(&sender);
+            assert!(
+                output.iter().any(|line| line.contains("a secret")),
+                "guest 12's copy: {output:?}"
+            );
+            assert_eq!(lines(&other), 0, "kept from guest 13");
         });
     });
 }

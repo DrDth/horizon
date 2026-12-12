@@ -4096,17 +4096,17 @@ impl Game<'_> {
         // run say`, the command harness) gets the announcement with that
         // output, in order; everyone else gets the broadcast.
         let captured_for = self.chat_capture.as_ref().and(self.lan_acting);
-        // A player's `/say` is a public line from them (`chat_recipient`), under `execute` too: the
-        // receivers a mod keeps it from aren't sent it, the player included.
+        // A player's `/say` and `/me` are public lines from them (`chat_recipient`), under `execute`
+        // too: the receivers a mod keeps one from aren't sent it.
         let hidden = match self.source_entity().and_then(|t| self.player_target_uuid(t)) {
-            Some(sender) if id == "say" => {
+            Some(sender) if matches!(id, "say" | "me") => {
                 let sender = horizon_client::lan::playerdata::ints_uuid(sender);
-                let hidden = self.chat_hidden_from(sender, &name.plain(), &message.plain());
-                let own = hidden.contains(&sender);
-                (hidden, own)
+                self.chat_hidden_from(sender, &name.plain(), &message.plain())
             }
-            _ => (Vec::new(), false),
+            _ => Vec::new(),
         };
+        // SayCommand and EmoteCommands broadcast to every player (`PlayerList.broadcastChatMessage`).
+        let broadcast = id == "say" || (id == "me" && self.lan.is_some());
         let line = match id {
             "say" => {
                 // SayCommand broadcasts independently of the command source's feedback.
@@ -4117,7 +4117,7 @@ impl Game<'_> {
                         component_nbt(&name.component()),
                         component_nbt(&message.component()),
                         captured_for,
-                        &hidden.0,
+                        &hidden,
                     );
                 }
                 Text::translate("chat.type.announcement", &[name, message])
@@ -4145,6 +4145,21 @@ impl Game<'_> {
                     });
                 }
                 return Ok(1);
+            }
+            "me" if self.lan.is_some() => {
+                // EmoteCommands from an entity, a player's `execute ... run me` included: every
+                // player gets it, as `say`'s line.
+                if let Some(host) = &self.lan {
+                    use horizon_client::lan::data::component_nbt;
+                    host.hub.broadcast_source_chat(
+                        "emote_command",
+                        component_nbt(&name.component()),
+                        component_nbt(&message.component()),
+                        captured_for,
+                        &hidden,
+                    );
+                }
+                Text::translate("chat.type.emote", &[name, message])
             }
             "me" => Text::translate("chat.type.emote", &[name, message]),
             _ => {
@@ -4179,7 +4194,7 @@ impl Game<'_> {
                 .italic()
             }
         };
-        if id == "say" {
+        if broadcast {
             if self.lan.is_some() && self.is_dedicated_server() {
                 self.lan_log_event(horizon_client::lan::hub::HostEvent::Chat {
                     line: line.plain(),
@@ -4188,10 +4203,16 @@ impl Game<'_> {
             }
             if self.lan.is_some() && self.chat_capture.is_some() {
                 // The broadcast skipped the acting player: their copy goes with
-                // the captured output. Without one (the console), the broadcast
-                // reached everyone and the console logged it above.
+                // the captured output, unless a mod keeps the line from them
+                // (the source `execute as` names may be someone else). Without
+                // one (the console), the broadcast reached everyone and the
+                // console logged it above.
+                let kept_from_actor = captured_for
+                    .and_then(|conn| self.guest_index(conn))
+                    .and_then(|k| Some(self.lan.as_ref()?.hub.guests[k].uuid))
+                    .is_some_and(|uuid| hidden.contains(&uuid));
                 if captured_for.is_some()
-                    && !hidden.1
+                    && !kept_from_actor
                     && let Some(capture) = self.chat_capture.as_mut()
                 {
                     capture.push(line);
