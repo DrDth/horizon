@@ -545,7 +545,7 @@ impl Hub {
     /// `PlayerList.broadcastChatMessage` for a non-player command source:
     /// an unsigned message with the source's display name, visible as player chat.
     /// `except` is a connection that gets the line another way (with its
-    /// command's captured output); the players in `hidden` don't get it at all.
+    /// command's captured output); players in `hidden` are not sent the line.
     pub fn broadcast_source_chat(
         &self,
         chat_type: &str,

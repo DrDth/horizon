@@ -17,18 +17,6 @@ impl Game<'_> {
         // run say`, the command harness) gets the announcement with that
         // output, in order; everyone else gets the broadcast.
         let captured_for = self.chat_capture.as_ref().and(self.lan_acting);
-        // A player's `/say` and `/me` are public lines from them (`chat_recipient`), under `execute`
-        // too: the receivers a mod keeps one from aren't sent it.
-        let hidden = match self
-            .source_entity()
-            .and_then(|t| self.player_target_uuid(t))
-        {
-            Some(sender) => {
-                let sender = horizon_client::lan::playerdata::ints_uuid(sender);
-                self.chat_hidden_from(sender, &name.plain(), &message.plain())
-            }
-            None => Vec::new(),
-        };
         // SayCommand and EmoteCommands broadcast independently of the command
         // source's feedback: to every player, and logged.
         let (chat_type, key) = if id == "say" {
@@ -37,6 +25,12 @@ impl Game<'_> {
             ("emote_command", "chat.type.emote")
         };
         let line = Text::translate(key, &[name.clone(), message.clone()]);
+        let hidden = if self.lan.is_some() {
+            let sender = self.source_chat_sender();
+            self.chat_hidden_from(sender, &name.plain(), &message.plain())
+        } else {
+            Vec::new()
+        };
         if let Some(host) = &self.lan {
             use horizon_client::lan::data::component_nbt;
             host.hub.broadcast_source_chat(
@@ -55,16 +49,22 @@ impl Game<'_> {
         }
         if self.lan.is_some() && self.chat_capture.is_some() {
             // The broadcast skipped the acting player: their copy goes with
-            // the captured output, unless a mod keeps the line from them
-            // (the source `execute as` names may be someone else). Without
-            // one (the console), the broadcast reached everyone and the
-            // console logged it above.
-            let kept_from_actor = captured_for
-                .and_then(|conn| self.guest_index(conn))
-                .and_then(|k| Some(self.lan.as_ref()?.hub.guests[k].uuid))
-                .is_some_and(|uuid| hidden.contains(&uuid));
+            // the captured output, unless `chat_recipient` hid the line from
+            // them. Without one (the console), the broadcast reached everyone
+            // and the console logged it above.
+            let acting_hidden = self
+                .lan_acting_uuid
+                .is_some_and(|uuid| hidden.contains(&uuid))
+                || captured_for.is_some_and(|conn| {
+                    self.lan.as_ref().is_some_and(|host| {
+                        host.hub
+                            .guests
+                            .iter()
+                            .any(|g| g.conn == conn && hidden.contains(&g.uuid))
+                    })
+                });
             if captured_for.is_some()
-                && !kept_from_actor
+                && !acting_hidden
                 && let Some(capture) = self.chat_capture.as_mut()
             {
                 capture.push(line);
